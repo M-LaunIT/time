@@ -104,20 +104,29 @@ CREATE TABLE IF NOT EXISTS timer (
  id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, client_id INTEGER NOT NULL REFERENCES clients(id),
  project_id INTEGER REFERENCES projects(id), person_id INTEGER REFERENCES people(id), description TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS timer_people (
+ timer_id INTEGER NOT NULL REFERENCES timer(id) ON DELETE CASCADE,
+ person_key INTEGER NOT NULL CHECK(person_key>=0), person_id INTEGER REFERENCES people(id),
+ PRIMARY KEY(timer_id,person_key),
+ CHECK((person_id IS NULL AND person_key=0) OR (person_id IS NOT NULL AND person_id=person_key))
+);
+CREATE TABLE IF NOT EXISTS entry_batches (
+ request_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, entry_ids TEXT NOT NULL, created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS login_attempts (
  fingerprint TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, first_attempt INTEGER NOT NULL
 );
 SQL);
 
 $schemaVersion = (int)$db->query('PRAGMA user_version')->fetchColumn();
-if ($schemaVersion < 2) {
+if ($schemaVersion < 3) {
     // Keep a consistent private copy of an existing database before upgrading it.
     if ($schemaVersion > 0) {
         $backupDir = $storage . '/_Old';
         if (!is_dir($backupDir) && !mkdir($backupDir, 0700, true) && !is_dir($backupDir)) {
             throw new RuntimeException('Cannot create migration backup directory.');
         }
-        $backup = $backupDir . '/time-before-v2-' . date('Ymd-His') . '-' . bin2hex(random_bytes(4)) . '.sqlite';
+        $backup = $backupDir . '/time-before-v3-' . date('Ymd-His') . '-' . bin2hex(random_bytes(4)) . '.sqlite';
         $db->exec('VACUUM INTO ' . $db->quote($backup));
     }
     transaction(function () use ($db): void {
@@ -127,7 +136,8 @@ if ($schemaVersion < 2) {
                 $db->exec('ALTER TABLE ' . $table . ' ADD COLUMN person_id INTEGER REFERENCES people(id)');
             }
         }
-        $db->exec('PRAGMA user_version=2');
+        $db->exec('INSERT OR IGNORE INTO timer_people(timer_id,person_key,person_id) SELECT id,COALESCE(person_id,0),person_id FROM timer');
+        $db->exec('PRAGMA user_version=3');
     });
 }
 
@@ -227,7 +237,7 @@ function check_assignment(array $input, ?array $existing = null): array
             throw new AppError('Das Projekt gehört nicht zum gewählten Kunden oder ist archiviert.');
         }
     }
-    $person = positive_id($input['person_id'] ?? null, true);
+    $person = positive_id($input['person_id'] ?? ($existing['person_id'] ?? null), true);
     if ($person) {
         $row = query('SELECT * FROM people WHERE id=?', [$person])->fetch();
         if (!$row || ($row['archived'] && (!$existing || (int)($existing['person_id'] ?? 0) !== $person))) {
@@ -239,7 +249,37 @@ function check_assignment(array $input, ?array $existing = null): array
 
 function current_timer(): ?array
 {
-    return query('SELECT t.*,c.name AS client_name,p.name AS project_name,pe.name AS person_name FROM timer t JOIN clients c ON c.id=t.client_id LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN people pe ON pe.id=t.person_id WHERE t.id=1')->fetch() ?: null;
+    $timer = query('SELECT t.*,c.name AS client_name,p.name AS project_name,pe.name AS person_name FROM timer t JOIN clients c ON c.id=t.client_id LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN people pe ON pe.id=t.person_id WHERE t.id=1')->fetch();
+    if (!$timer) {
+        return null;
+    }
+    $participants = query('SELECT tp.person_id,pe.name FROM timer_people tp LEFT JOIN people pe ON pe.id=tp.person_id WHERE tp.timer_id=1 ORDER BY tp.person_key')->fetchAll();
+    if (!$participants) {
+        // Preserve a timer started by an older page during a deployment.
+        $participants = [['person_id' => $timer['person_id'], 'name' => $timer['person_name']]];
+    }
+    $timer['person_ids'] = array_map(fn(array $person): string => $person['person_id'] === null ? 'self' : (string)$person['person_id'], $participants);
+    $timer['person_names'] = array_map(fn(array $person): string => $person['name'] ?? 'Ich', $participants);
+    return $timer;
+}
+
+/** Normalize and validate a selection. Null represents the owner's own time. */
+function selected_people(array $input): array
+{
+    $raw = array_key_exists('person_ids', $input) ? $input['person_ids'] : [($input['person_id'] ?? '') === '' ? 'self' : $input['person_id']];
+    if (!is_array($raw) || !array_is_list($raw) || count($raw) < 1 || count($raw) > 100) {
+        throw new AppError('Bitte wähle mindestens eine und höchstens 100 Personen aus.');
+    }
+    $people = [];
+    foreach ($raw as $value) {
+        $id = $value === 'self' || $value === null ? null : positive_id($value);
+        if ($id !== null && !query('SELECT 1 FROM people WHERE id=? AND archived=0', [$id])->fetchColumn()) {
+            throw new AppError('Bitte wähle ausschließlich aktive Personen aus.');
+        }
+        $people[$id ?? 0] = $id;
+    }
+    ksort($people, SORT_NUMERIC);
+    return array_values($people);
 }
 
 function entry_filters(): array

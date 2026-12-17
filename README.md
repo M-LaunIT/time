@@ -7,13 +7,20 @@ Eine kleine Zeiterfassung zum Selbsthosten mit PHP und SQLite. Für Browser am D
 - Kunden und deren Projekte oder Themen anlegen, bearbeiten und archivieren.
 - Kollegen und Partner als Personen verwalten und deren Zeiten über den eigenen Zugang erfassen.
 - Zeiten nachtragen: Datum mit Von/Bis oder direkt eine Dauer (`1:30`, `1,5`, `1.5`).
-- Serverseitige Stoppuhr mit Person, Kunde, optionalem Projekt und Beschreibung. Auf einem Gerät starten, auf einem anderen stoppen.
+- Mehrere Personen gleichzeitig auswählen und dieselbe Tätigkeit mit gleicher Dauer für alle erfassen.
+- Gemeinsame serverseitige Stoppuhr mit Personenauswahl, Kunde, optionalem Projekt und Beschreibung. Auf einem Gerät starten, auf einem anderen stoppen.
 - Zeitenliste mit Zeitraum, Kunde, Person, Textsuche, Bearbeitung, Löschung nach Bestätigung und Gesamtsumme über alle Seiten.
 - Tages-, Wochen- und Monatssummen aller Personen; laufende Stoppuhren zählen nach dem Speichern dazu.
 - CSV-Export der gefilterten Zeiten inklusive Person und sekundengenauer Dauer.
 - Passwortänderung, die andere angemeldete Sitzungen ungültig macht.
 
 Die Anwendung hat **einen persönlichen Login**. Kollegen und Partner sind verwaltete Personen, denen der Besitzer Zeiten zuordnet. Sie erhalten darüber keine eigenen Zugänge. „Ich“ steht für die eigenen Zeiten; vorhandene Buchungen bleiben bei einer Aktualisierung dieser Person zugeordnet.
+
+## Gemeinsam erfassen
+
+Beim Nachtragen und beim Starten der Stoppuhr können „Ich“ und weitere Personen gemeinsam ausgewählt werden. Für jede ausgewählte Person wird eine eigene Buchung mit derselben Dauer, Kunden-/Projektzuordnung und Beschreibung gespeichert. Die Vorschau zeigt die Dauer je Person und die Summe der Personenstunden: zwei Personen mit je einer Stunde ergeben zwei Stunden insgesamt.
+
+Jede entstandene Buchung kann anschließend einzeln korrigiert oder gelöscht werden. Bei einer gemeinsamen Stoppuhr starten und stoppen alle ausgewählten Personen gleichzeitig; bei einer Erfassung über Mitternacht erhält jede Person ihre eigenen Tagesabschnitte. Fehlende, unbekannte oder archivierte Personen führen zur vollständigen Ablehnung der neuen Erfassung. Wiederholtes Absenden erzeugt keine weiteren Buchungen.
 
 ## Voraussetzungen
 
@@ -59,7 +66,7 @@ Der Einrichtungslink funktioniert einmalig. Der Schlüssel wird als URL-Fragment
 
 Die Quelldateien unter `web/` aktualisieren; die eigene `app/config.local.php` behalten. Das private Datenverzeichnis gehört nicht zu den hochgeladenen Quelldateien und wird nicht überschrieben.
 
-Vor der Umstellung einer vorhandenen Datenbank auf die Personenverwaltung erzeugt die App automatisch eine konsistente SQLite-Sicherung unter `<privates Verzeichnis>/_Old/`. Danach ergänzt sie die Zuordnung zu Personen. Bestehende Buchungen und eine gegebenenfalls laufende Stoppuhr bleiben als eigene Zeiten erhalten. Der Vorgang wird anhand der Schemaversion nur einmal ausgeführt.
+Vor einer erforderlichen Datenbankumstellung erzeugt die App automatisch eine konsistente SQLite-Sicherung unter `<privates Verzeichnis>/_Old/`. Bestehende Buchungen und eine gegebenenfalls laufende Stoppuhr behalten ihre Personenzuordnung. Buchungen aus der ersten Version bleiben eigene Zeiten. Der Vorgang wird anhand der Schemaversion nur einmal ausgeführt.
 
 Archivierte Kunden, Projekte und Personen bleiben an ihren vorhandenen Zeitbuchungen erhalten. Für neue Buchungen stehen aktive Einträge zur Verfügung. Beim Bearbeiten einer Buchung können auch deren archivierte Zuordnungen erhalten bleiben. Eine Person mit laufender Stoppuhr kann erst nach deren Stopp archiviert werden.
 

@@ -85,7 +85,15 @@
     }
   }
 
-  function formValues(form) { return Object.fromEntries(new FormData(form)); }
+  function formValues(form) {
+    const fields = new FormData(form);
+    const data = Object.fromEntries(fields);
+    if ($('input[name="person_ids[]"]:not(:disabled)', form)) {
+      data.person_ids = fields.getAll("person_ids[]");
+      delete data["person_ids[]"];
+    }
+    return data;
+  }
 
   function showAuth() {
     $("#app-view").hidden = true;
@@ -124,6 +132,26 @@
     select.value = value === "self" && all || people.some(person => String(person.id) === String(value)) ? String(value) : "";
   }
 
+  function pickerSelection(picker) {
+    return $$('input[name="person_ids[]"]:checked', picker).map(input => input.value);
+  }
+
+  function pickerSummary(picker) {
+    const selected = $$('input[name="person_ids[]"]:checked', picker);
+    const names = selected.map(input => input.dataset.name);
+    const summary = $("summary", picker);
+    summary.textContent = names.length > 2 ? `${names[0]} + ${names.length - 1}` : names.join(", ") || "Personen auswählen";
+    summary.title = names.join(", ");
+    summary.setAttribute("aria-label", `Personen auswählen: ${names.join(", ") || "keine ausgewählt"}`);
+  }
+
+  function populatePicker(picker, selected = ["self"], disabled = false) {
+    const choices = [{ id: "self", name: "Ich" }, ...state.data.people.filter(person => !person.archived || selected.includes(String(person.id))).map(person => ({ id: String(person.id), name: person.name }))];
+    $(".person-options", picker).innerHTML = choices.map(person => `<label><input type="checkbox" name="person_ids[]" value="${escape(person.id)}" data-name="${escape(person.name)}"${selected.includes(person.id) ? " checked" : ""}${disabled ? " disabled" : ""}><span>${escape(person.name)}</span></label>`).join("");
+    picker.dataset.initialized = "true";
+    pickerSummary(picker);
+  }
+
   function renderApp() {
     $("#auth-view").hidden = true;
     $("#app-view").hidden = false;
@@ -154,13 +182,15 @@
     $("#timer-dot").classList.toggle("idle", !timer);
     $("#timer-status").textContent = timer ? "LÄUFT" : "BEREIT";
     $("#timer-hint").textContent = timer
-      ? `Seit ${berlinFormatter({ hour: "2-digit", minute: "2-digit" }).format(new Date(timer.started_at * 1000))} Uhr · ${timer.person_name || "Ich"} · ${timer.client_name}`
-      : "Kunde auswählen und loslegen.";
+      ? `Seit ${berlinFormatter({ hour: "2-digit", minute: "2-digit" }).format(new Date(timer.started_at * 1000))} Uhr · ${timer.person_names.join(", ")} · ${timer.client_name}`
+      : "Personen und Kunde auswählen und gemeinsam loslegen.";
     const client = $("#timer-client"), project = $("#timer-project");
     const wasRunning = form.dataset.running === "true";
     populateClients(client, { value: timer ? String(timer.client_id) : client.value });
     populateProjects(project, client.value, timer ? String(timer.project_id || "") : project.value);
-    populatePeople($("#timer-person"), { value: timer ? String(timer.person_id || "") : $("#timer-person").value });
+    const picker = $("#timer-people");
+    const selected = timer ? timer.person_ids : picker.dataset.initialized ? pickerSelection(picker) : ["self"];
+    populatePicker(picker, selected, !!timer || !activeClients.length);
     if (timer) $("#timer-description").value = timer.description;
     else if (wasRunning) $("#timer-description").value = "";
     form.dataset.running = String(!!timer);
@@ -354,7 +384,12 @@
     form.elements.request_key.value = crypto.randomUUID();
     populateClients($("#entry-client"), { value: entry ? String(entry.client_id) : $("#timer-client").value });
     populateProjects($("#entry-project"), $("#entry-client").value, String(entry?.project_id || ""));
-    populatePeople($("#entry-person"), { value: entry ? String(entry.person_id || "") : $("#timer-person").value });
+    populatePeople($("#entry-person"), { value: entry ? String(entry.person_id || "") : "" });
+    $("#entry-person-field").hidden = !entry;
+    $("#entry-person").disabled = !entry;
+    $("#entry-people-field").hidden = !!entry;
+    populatePicker($("#entry-people"), entry ? [entry.person_id === null ? "self" : String(entry.person_id)] : pickerSelection($("#timer-people")), !!entry);
+    $("#entry-people").open = false;
     form.elements.description.value = entry?.description || "";
     form.elements.date.value = entry?.work_date || state.data.today;
     form.elements.start_time.value = entry?.start_time || "";
@@ -409,7 +444,12 @@
       const end = berlinEpoch(form.elements.date.value, form.elements.end_time.value);
       if (start !== null && end !== null) seconds = (end - start) / 1000;
     }
-    $("#entry-preview strong").textContent = seconds > 0 && seconds <= 90000 ? `${hours(seconds, true)} Std.` : "–";
+    const valid = seconds > 0 && seconds <= 90000;
+    const count = state.editEntry ? 1 : pickerSelection($("#entry-people")).length;
+    $("#entry-preview span").textContent = state.editEntry ? "Erfasste Dauer" : "Dauer pro Person";
+    $("#entry-preview strong").textContent = valid ? `${hours(seconds, true)} Std.` : "–";
+    $("#entry-batch-summary").hidden = !!state.editEntry;
+    $("#entry-batch-summary").textContent = count === 0 ? "Bitte wähle mindestens eine Person aus." : `${count} ${count === 1 ? "Person" : "Personen"} · ${valid ? hours(seconds * count, true) : "–"} Std. insgesamt`;
   }
 
   function confirmAction(title, message, label, action, danger = false) {
@@ -458,14 +498,30 @@
   ["new-person", "person-empty-add"].forEach(id => $(`#${id}`).addEventListener("click", () => openPerson()));
 
   $("#timer-client").addEventListener("change", () => populateProjects($("#timer-project"), $("#timer-client").value, ""));
+  ["timer-people", "entry-people"].forEach(id => $(`#${id}`).addEventListener("change", () => {
+    pickerSummary($(`#${id}`));
+    if (id === "entry-people") updateEntryMode();
+  }));
+  document.addEventListener("click", event => {
+    $$(".person-picker[open]").forEach(picker => { if (!picker.contains(event.target)) picker.open = false; });
+  });
+  document.addEventListener("keydown", event => {
+    const open = $$(".person-picker[open]");
+    if (event.key === "Escape" && open.length) {
+      event.preventDefault();
+      open.forEach(picker => { picker.open = false; });
+    }
+  });
   $("#timer-form").addEventListener("submit", event => {
     event.preventDefault();
     const form = event.currentTarget;
     runForm(form, async () => {
       const timer = state.data.timer;
+      if (!timer && !pickerSelection($("#timer-people")).length) throw new Error("Bitte wähle mindestens eine Person aus.");
       const result = timer ? await api("timer_stop", { token: timer.token }) : await api("timer_start", formValues(form));
+      $("#timer-people").open = false;
       await sync();
-      toast(timer ? result.saved_entries > 1 ? "Zeit gespeichert und auf die Kalendertage verteilt." : "Zeit gespeichert." : "Die Stoppuhr läuft.");
+      toast(timer ? `${result.saved_people > 1 ? `Zeiten für ${result.saved_people} Personen gespeichert.` : "Zeit gespeichert."}${result.saved_days > 1 ? " Auf die Kalendertage verteilt." : ""}` : "Die Stoppuhr läuft.");
     });
   });
 
@@ -477,7 +533,8 @@
     const form = event.currentTarget;
     runForm(form, async () => {
       const data = formValues(form);
-      await api("entry_save", data);
+      if (!state.editEntry && !data.person_ids.length) throw new Error("Bitte wähle mindestens eine Person aus.");
+      const result = await api("entry_save", data);
       $("#entry-dialog").close();
       if (data.date < $("#filter-from").value || data.date > $("#filter-to").value) {
         $("#period").value = "custom";
@@ -489,7 +546,7 @@
       $("#filter-search").value = "";
       state.page = 1;
       await sync();
-      toast("Zeit gespeichert.");
+      toast(result.saved_entries > 1 ? `${result.saved_entries} Zeitbuchungen gespeichert.` : "Zeit gespeichert.");
     });
   });
 

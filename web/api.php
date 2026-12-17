@@ -25,13 +25,14 @@ try {
             throw new AppError('Die Eingabe ist zu groß.', 413);
         }
         try {
-            $input = json_decode(file_get_contents('php://input'), true, 16, JSON_THROW_ON_ERROR);
+            $decoded = json_decode(file_get_contents('php://input'), false, 16, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw new AppError('Die Eingabe konnte nicht gelesen werden.', 400);
         }
-        if (!is_array($input)) {
+        if (!$decoded instanceof stdClass) {
             throw new AppError('Ungültige Eingabe.', 400);
         }
+        $input = get_object_vars($decoded);
     }
 
     if ($action === 'bootstrap') {
@@ -152,7 +153,8 @@ try {
             $table = $isClient ? 'clients' : ($action === 'person_archive' ? 'people' : 'projects');
             $column = $isClient ? 'client_id' : ($action === 'person_archive' ? 'person_id' : 'project_id');
             transaction(function () use ($id, $input, $table, $column): void {
-                if ($input['archived'] && query('SELECT 1 FROM timer WHERE ' . $column . '=?', [$id])->fetchColumn()) {
+                $timerTable = $column === 'person_id' ? 'timer_people' : 'timer';
+                if ($input['archived'] && query('SELECT 1 FROM ' . $timerTable . ' WHERE ' . $column . '=?', [$id])->fetchColumn()) {
                     throw new AppError('Bitte stoppe zuerst die laufende Erfassung.');
                 }
                 if (!query('UPDATE ' . $table . ' SET archived=?,version=version+1 WHERE id=? AND version=?', [(int)$input['archived'], $id, positive_id($input['version'] ?? null)])->rowCount()) {
@@ -200,7 +202,7 @@ try {
 
         case 'entry_save':
             $id = positive_id($input['id'] ?? null, true);
-            $saved = transaction(function () use ($id, $input): int {
+            $saved = transaction(function () use ($id, $input): array {
                 global $db;
                 $existing = $id ? query('SELECT * FROM entries WHERE id=?', [$id])->fetch() : null;
                 if ($id && !$existing) {
@@ -217,32 +219,50 @@ try {
                     $values = time_values($input);
                 }
                 if ($id) {
+                    if (array_key_exists('person_ids', $input)) {
+                        throw new AppError('Bitte bearbeite bestehende Buchungen einzeln. Für mehrere Personen eine neue Zeit erfassen.');
+                    }
                     $statement = query('UPDATE entries SET client_id=?,project_id=?,description=?,person_id=?,work_date=?,mode=?,started_at=?,ended_at=?,duration_seconds=?,updated_at=?,version=version+1 WHERE id=? AND version=?', array_merge([$client, $project, $description, $person], $values, [time(), $id, positive_id($input['version'] ?? null)]));
                     if (!$statement->rowCount()) {
                         throw new AppError('Diese Zeit wurde auf einem anderen Gerät geändert. Bitte lade die Liste neu.', 409);
                     }
-                    return $id;
+                    return [$id];
                 }
                 $requestKey = text_field($input, 'request_key', 100, true);
                 if (!preg_match('/\A[a-zA-Z0-9-]{16,100}\z/D', $requestKey)) {
                     throw new AppError('Bitte öffne die Zeiteingabe erneut.');
                 }
+                $people = selected_people($input);
+                $payloadHash = hash('sha256', json_encode([$client, $project, $description, $values, $people], JSON_THROW_ON_ERROR));
+                $batch = query('SELECT * FROM entry_batches WHERE request_key=?', [$requestKey])->fetch();
+                if ($batch) {
+                    if (!hash_equals($batch['payload_hash'], $payloadHash)) {
+                        throw new AppError('Dieser Entwurf wurde bereits gespeichert. Bitte prüfe die Zeitenliste.', 409);
+                    }
+                    return json_decode($batch['entry_ids'], true, 16, JSON_THROW_ON_ERROR);
+                }
+                // Retry compatibility for drafts saved before batch capture existed.
                 $previous = query('SELECT * FROM entries WHERE request_key=?', [$requestKey])->fetch();
                 if ($previous) {
-                    $same = (int)$previous['client_id'] === $client
+                    $same = count($people) === 1 && (int)$previous['client_id'] === $client
                         && ($previous['project_id'] === null ? null : (int)$previous['project_id']) === $project
                         && $previous['description'] === $description
-                        && ($previous['person_id'] === null ? null : (int)$previous['person_id']) === $person
+                        && ($previous['person_id'] === null ? null : (int)$previous['person_id']) === $people[0]
                         && [$previous['work_date'], $previous['mode'], $previous['started_at'], $previous['ended_at'], (int)$previous['duration_seconds']] === $values;
                     if (!$same) {
                         throw new AppError('Dieser Entwurf wurde bereits gespeichert. Bitte prüfe die Zeitenliste.', 409);
                     }
-                    return (int)$previous['id'];
+                    return [(int)$previous['id']];
                 }
-                query('INSERT INTO entries(client_id,project_id,description,person_id,work_date,mode,started_at,ended_at,duration_seconds,created_at,updated_at,request_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', array_merge([$client, $project, $description, $person], $values, [time(), time(), $requestKey]));
-                return (int)$db->lastInsertId();
+                $ids = [];
+                foreach ($people as $personId) {
+                    query('INSERT INTO entries(client_id,project_id,description,person_id,work_date,mode,started_at,ended_at,duration_seconds,created_at,updated_at,request_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', array_merge([$client, $project, $description, $personId], $values, [time(), time(), $requestKey . ':' . ($personId ?? 'self')]));
+                    $ids[] = (int)$db->lastInsertId();
+                }
+                query('INSERT INTO entry_batches(request_key,payload_hash,entry_ids,created_at) VALUES(?,?,?,?)', [$requestKey, $payloadHash, json_encode($ids, JSON_THROW_ON_ERROR), time()]);
+                return $ids;
             });
-            json_response(['ok' => true, 'id' => $saved]);
+            json_response(['ok' => true, 'id' => $saved[0], 'ids' => $saved, 'saved_entries' => count($saved)]);
 
         case 'entry_delete':
             $id = positive_id($input['id'] ?? null);
@@ -256,26 +276,34 @@ try {
                 if (current_timer()) {
                     throw new AppError('Es läuft bereits eine Erfassung. Bitte stoppe sie zuerst.', 409);
                 }
-                [$client, $project, $description, $person] = check_assignment($input);
-                query('INSERT INTO timer(id,token,client_id,project_id,description,person_id,started_at) VALUES(1,?,?,?,?,?,?)', [bin2hex(random_bytes(16)), $client, $project, $description, $person, time()]);
+                [$client, $project, $description] = check_assignment($input);
+                $people = selected_people($input);
+                query('INSERT INTO timer(id,token,client_id,project_id,description,person_id,started_at) VALUES(1,?,?,?,?,?,?)', [bin2hex(random_bytes(16)), $client, $project, $description, $people[0], time()]);
+                foreach ($people as $personId) {
+                    query('INSERT INTO timer_people(timer_id,person_key,person_id) VALUES(1,?,?)', [$personId ?? 0, $personId]);
+                }
             });
             json_response(['ok' => true]);
 
         case 'timer_stop':
-            $count = transaction(function () use ($input): int {
+            $result = transaction(function () use ($input): array {
                 $timer = current_timer();
                 if (!$timer || !hash_equals($timer['token'], text_field($input, 'token', 64, true))) {
                     throw new AppError('Die laufende Erfassung wurde auf einem anderen Gerät geändert. Bitte lade die Seite neu.', 409);
                 }
                 $count = 0;
-                foreach (split_interval((int)$timer['started_at'], time()) as [$date, $start, $end, $seconds]) {
-                    query('INSERT INTO entries(client_id,project_id,description,person_id,work_date,mode,started_at,ended_at,duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [$timer['client_id'], $timer['project_id'], $timer['description'], $timer['person_id'], $date, 'timer', $start, $end, $seconds, time(), time()]);
-                    $count++;
+                $segments = split_interval((int)$timer['started_at'], time());
+                foreach ($segments as [$date, $start, $end, $seconds]) {
+                    foreach ($timer['person_ids'] as $person) {
+                        $personId = $person === 'self' ? null : (int)$person;
+                        query('INSERT INTO entries(client_id,project_id,description,person_id,work_date,mode,started_at,ended_at,duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [$timer['client_id'], $timer['project_id'], $timer['description'], $personId, $date, 'timer', $start, $end, $seconds, time(), time()]);
+                        $count++;
+                    }
                 }
                 query('DELETE FROM timer WHERE id=1');
-                return $count;
+                return ['saved_entries' => $count, 'saved_people' => count($timer['person_ids']), 'saved_days' => count($segments)];
             });
-            json_response(['ok' => true, 'saved_entries' => $count]);
+            json_response(['ok' => true] + $result);
 
         case 'entries':
         case 'export':

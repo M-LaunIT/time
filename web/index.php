@@ -101,7 +101,7 @@ $assetVersion = (string)max(filemtime(__DIR__ . '/assets/app.js'), filemtime(__D
       <section class="timer-card" aria-labelledby="timer-heading">
         <div class="timer-top"><div><div class="timer-label"><span id="timer-dot" class="status-dot idle"></span><h2 id="timer-heading">Stoppuhr</h2><span id="timer-status" class="timer-badge">BEREIT</span></div><p id="timer-hint">Kunde auswählen und loslegen.</p></div><div class="timer-clock" id="timer-clock" role="timer" aria-label="Verstrichene Zeit">00:00<span>:00</span></div></div>
         <form id="timer-form" class="timer-fields">
-          <label class="timer-person">Person<select id="timer-person" name="person_id"><option value="">Ich</option></select></label>
+          <fieldset class="person-multi timer-person"><legend>Personen</legend><details id="timer-people" class="person-picker"><summary>Ich</summary><div class="person-options"></div></details></fieldset>
           <label class="timer-client">Kunde<select id="timer-client" name="client_id" required><option value="">Kunden auswählen</option></select></label>
           <label class="timer-project">Projekt / Thema <span class="optional">optional</span><select id="timer-project" name="project_id"><option value="">Ohne Projekt</option></select></label>
           <label class="timer-description">Tätigkeit <span class="optional">optional</span><input id="timer-description" name="description" placeholder="Woran arbeitest du?" maxlength="2000"></label>
@@ -156,7 +156,8 @@ $assetVersion = (string)max(filemtime(__DIR__ . '/assets/app.js'), filemtime(__D
     <div class="modal-header"><div><p class="eyebrow">ZEIT FESTHALTEN</p><h2 id="entry-dialog-title">Zeit nachtragen</h2></div><button class="icon-button" type="button" data-close aria-label="Schließen"><svg class="icon"><use href="#i-close"/></svg></button></div>
     <div class="modal-content stack">
       <input type="hidden" name="id"><input type="hidden" name="version"><input type="hidden" name="request_key">
-      <label>Person<select name="person_id" id="entry-person"><option value="">Ich</option></select></label>
+      <label id="entry-person-field" hidden>Person<select name="person_id" id="entry-person"><option value="">Ich</option></select></label>
+      <fieldset id="entry-people-field" class="person-multi"><legend>Personen</legend><details id="entry-people" class="person-picker"><summary>Ich</summary><div class="person-options"></div></details><small>Für jede ausgewählte Person wird eine eigene Buchung mit gleicher Dauer gespeichert.</small></fieldset>
       <div class="form-row"><label>Kunde<select name="client_id" id="entry-client" required></select></label><label>Projekt / Thema <span class="optional">optional</span><select name="project_id" id="entry-project"></select></label></div>
       <label>Tätigkeit<textarea name="description" rows="2" maxlength="2000" placeholder="Was hast du gemacht?"></textarea></label>
       <label>Datum<input name="date" type="date" required min="2000-01-01" max="2100-12-31"></label>
@@ -165,6 +166,7 @@ $assetVersion = (string)max(filemtime(__DIR__ . '/assets/app.js'), filemtime(__D
       <label id="duration-fields" hidden>Dauer<input name="duration" inputmode="decimal" placeholder="z. B. 1:30 oder 1,5" maxlength="20"><small>Stunden:Minuten oder Dezimalstunden.</small></label>
       <div id="timer-preserved" class="info-box" hidden></div>
       <div id="entry-preview" class="entry-preview"><span>Erfasste Dauer</span><strong>–</strong></div>
+      <p id="entry-batch-summary" class="batch-summary" aria-live="polite" hidden></p>
       <div class="form-error" role="alert" hidden></div>
     </div>
     <div class="modal-footer"><button id="delete-entry" class="button danger-text" type="button" hidden><svg class="icon"><use href="#i-trash"/></svg>Löschen</button><div class="modal-footer-right"><button class="button subtle" type="button" data-close>Abbrechen</button><button class="button primary" type="submit"><svg class="icon"><use href="#i-check"/></svg>Speichern</button></div></div>

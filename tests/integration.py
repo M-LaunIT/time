@@ -186,6 +186,55 @@ def run():
         check(person_rows["count"] == 2, "Stopped timer preserves person assignment")
         alice.call("person_save", {"id": colleague["id"], "version": colleague["version"], "name": "Alex Beispiel", "kind": "partner", "note": "Jetzt Partner"})
         alice.call("person_save", {"id": colleague["id"], "version": colleague["version"], "name": "Stale", "kind": "partner"}, expected=409)
+        # A shared appointment creates independent, atomically saved per-person rows.
+        team = {**entry_data, "description": "Gemeinsamer Kundentermin", "duration": "1:00", "person_ids": ["self", colleague["id"], partner["id"]], "request_key": secrets.token_hex(16)}
+        shared = alice.call("entry_save", team)
+        check(len(shared["ids"]) == 3 and shared["saved_entries"] == 3, "Shared appointment creates three person entries")
+        repeated = alice.call("entry_save", {**team, "person_ids": [partner["id"], "self", colleague["id"], "self"]})
+        check(repeated["ids"] == shared["ids"], "Reordered or repeated participants do not duplicate bookings")
+        shared_rows = alice.call("entries", **{"from": "2000-01-01", "to": "2100-12-31", "search": team["description"]})
+        check(shared_rows["count"] == 3 and shared_rows["total_seconds"] == 10800, "Three people at one hour yield three person-hours")
+        check({row["person_id"] for row in shared_rows["entries"]} == {None, colleague["id"], partner["id"]}, "Self and both additional people assigned")
+        alice.call("entry_save", {**team, "person_ids": ["self", partner["id"]]}, expected=409)
+        for invalid in [[], None, "self", ["self", 999999], {"0": "self"}]:
+            alice.call("entry_save", {**team, "person_ids": invalid, "request_key": secrets.token_hex(16)}, expected=422)
+            alice.call("timer_start", {"client_id": first["id"], "person_ids": invalid}, expected=422)
+        unchanged = alice.call("entries", **{"from": "2000-01-01", "to": "2100-12-31", "search": team["description"]})
+        check(unchanged["count"] == 3, "Invalid participant selections do not partially create rows")
+        changed = shared_rows["entries"][0]
+        alice.call("entry_save", {**entry_data, "id": changed["id"], "version": changed["version"], "description": team["description"], "person_id": changed["person_id"], "duration": "0:30"})
+        after_shared_edit = alice.call("entries", **{"from": "2000-01-01", "to": "2100-12-31", "search": team["description"]})
+        check(sorted(row["duration_seconds"] for row in after_shared_edit["entries"]) == [1800, 3600, 3600], "Editing one person's booking leaves the other people unchanged")
+        alice.call("entry_save", {**team, "id": changed["id"], "version": changed["version"] + 1}, expected=422)
+        shared_csv = alice.call("export", **{"from": "2000-01-01", "to": "2100-12-31", "search": team["description"]})
+        check("Alex Beispiel" in shared_csv and "Pat Partner" in shared_csv, "Shared appointment exports per-person rows")
+        colleague = next(person for person in alice.call("bootstrap")["people"] if person["id"] == colleague["id"])
+        alice.call("person_archive", {"id": colleague["id"], "version": colleague["version"], "archived": True})
+        alice.call("entry_save", {**team, "request_key": secrets.token_hex(16)}, expected=422)
+        archived_colleague = next(person for person in alice.call("bootstrap")["people"] if person["id"] == colleague["id"])
+        alice.call("person_archive", {"id": colleague["id"], "version": archived_colleague["version"], "archived": False})
+        alice.call("timer_start", {"client_id": first["id"], "person_ids": team["person_ids"], "description": "Gemeinsame Stoppuhr"})
+        group_timer = other.call("bootstrap")["timer"]
+        check(set(group_timer["person_ids"]) == {"self", str(colleague["id"]), str(partner["id"])}, "Shared timer is visible with all participants on second device")
+        for person in alice.call("bootstrap")["people"]:
+            alice.call("person_archive", {"id": person["id"], "version": person["version"], "archived": True}, expected=422)
+        connection = sqlite3.connect(storage / "time.sqlite")
+        group_start = int(time.time()) - 25 * 3600
+        connection.execute("UPDATE timer SET started_at=? WHERE id=1", (group_start,))
+        connection.commit()
+        connection.close()
+        group_stop = other.call("timer_stop", {"token": group_timer["token"]})
+        check(group_stop["saved_people"] == 3 and group_stop["saved_days"] >= 2, "Shared timer splits all participants at midnight")
+        check(group_stop["saved_entries"] == 3 * group_stop["saved_days"], "Every participant receives each calendar-day segment")
+        group_rows = alice.call("entries", **{"from": "2000-01-01", "to": "2100-12-31", "search": "Gemeinsame Stoppuhr"})
+        per_person = {}
+        for row in group_rows["entries"]:
+            per_person[row["person_id"]] = per_person.get(row["person_id"], 0) + row["duration_seconds"]
+        check(len(set(per_person.values())) == 1 and abs(next(iter(per_person.values())) - 25 * 3600) < 5, "Shared stopwatch records exactly the same elapsed time per person")
+        other.call("timer_stop", {"token": group_timer["token"]}, expected=409)
+        connection = sqlite3.connect(storage / "time.sqlite")
+        check(connection.execute("SELECT COUNT(*) FROM timer_people").fetchone()[0] == 0, "Stopping clears the whole participant selection")
+        connection.close()
         for number in range(52):
             alice.call("entry_save", {**entry_data, "duration": "0:01", "description": f"Seite {number}", "request_key": secrets.token_hex(16)})
         page1 = alice.call("entries", **{"from": "2026-12-01", "to": "2026-12-31"})

@@ -29,6 +29,15 @@ const options = { headless: true };
 if (existsSync("C:/Program Files/Google/Chrome/Application/chrome.exe")) options.channel = "chrome";
 else if (existsSync("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")) options.channel = "msedge";
 
+async function pickPeople(page, selector, names) {
+  const picker = page.locator(selector);
+  await picker.locator("summary").click();
+  for (const checkbox of await picker.locator('input[type="checkbox"]').all()) {
+    await checkbox.setChecked(names.includes(await checkbox.getAttribute("data-name")));
+  }
+  await picker.locator("summary").click();
+}
+
 try {
   for (let count = 0; count < 80; count++) {
     try { if ((await fetch(base + "/api.php?action=bootstrap")).ok) break; } catch {}
@@ -96,7 +105,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#list-total").textContent.includes("3:15"));
   await page.locator("#timer-project").selectOption({ label: "Website & Support" });
   await page.locator("#timer-description").fill("Projektabstimmung");
-  await page.locator("#timer-person").selectOption({ label: "Pat Partner" });
+  await pickPeople(page, "#timer-people", ["Ich", "Pat Partner"]);
   await page.locator("#timer-action").click();
   await page.waitForFunction(() => document.querySelector("#timer-status").textContent === "LÄUFT");
   const secondDevice = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -108,9 +117,9 @@ try {
   await secondPage.waitForFunction(() => document.querySelector("#timer-status").textContent === "LÄUFT");
   assert.match(await secondPage.locator("#timer-hint").textContent(), /Pat Partner/);
   await secondPage.locator("#timer-action").click();
-  await secondPage.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 3);
+  await secondPage.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
   await page.reload();
-  await page.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 3);
+  await page.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
   assert.match(await page.locator("#timer-action").textContent(), /Starten/);
   await page.screenshot({ path: path.join(screenshots, "desktop-zeiten.png"), fullPage: true });
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
@@ -125,28 +134,46 @@ try {
   await phone.screenshot({ path: path.join(screenshots, "handy-zeiten.png"), fullPage: true });
   await phone.locator("#new-entry").click();
   await phone.locator('#entry-form [name="mode"][value="duration"]').check();
-  await phone.locator("#entry-person").selectOption({ label: "Alex Beispiel" });
+  await pickPeople(phone, "#entry-people", ["Ich", "Alex Beispiel"]);
   await phone.locator('#entry-form [name="duration"]').fill("0:45");
   await phone.locator('#entry-form [name="description"]').fill("Kundenbesuch nachtragen");
+  assert.match(await phone.locator("#entry-batch-summary").textContent(), /2 Personen.*1:30/);
+  await phone.locator("#entry-people summary").click();
+  await phone.screenshot({ path: path.join(screenshots, "handy-mehrfachauswahl.png"), fullPage: true });
+  await phone.keyboard.press("Escape");
+  assert(await phone.locator("#entry-dialog").isVisible(), "Escape closes the person picker before the entry dialog");
   await phone.screenshot({ path: path.join(screenshots, "handy-eingabe.png"), fullPage: true });
   await phone.locator('#entry-form button[type="submit"]').click();
   await phone.locator("#entry-dialog").waitFor({ state: "hidden" });
-  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 6);
   await phone.locator("#filter-person").selectOption({ label: "Alex Beispiel" });
   await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 1);
   assert.match(await phone.locator("#list-total").textContent(), /0:45/);
   await phone.locator("#filter-person").selectOption("");
-  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 6);
   await phone.locator("#filter-search").fill("Kundenbesuch");
-  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 1);
-  assert.match(await phone.locator("#list-total").textContent(), /0:45/);
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 2);
+  assert.match(await phone.locator("#list-total").textContent(), /1:30/);
   await phone.locator("#filter-search").fill("");
-  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 6);
+  await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).filter({ hasText: "Alex Beispiel" }).locator("button").click();
+  await phone.locator('#entry-form [name="duration"]').fill("0:30");
+  await phone.locator('#entry-form button[type="submit"]').click();
+  await phone.locator("#entry-dialog").waitFor({ state: "hidden" });
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 6);
+  await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).filter({ hasText: "Alex Beispiel" }).filter({ hasText: "0:30" }).waitFor({ state: "visible" });
+  assert.match(await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).filter({ hasText: "Alex Beispiel" }).textContent(), /0:30/);
+  await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).filter({ hasText: "Alex Beispiel" }).locator("button").click();
+  await phone.locator("#delete-entry").click();
+  await phone.locator("#confirm-submit").click();
+  await phone.locator("#confirm-dialog").waitFor({ state: "hidden" });
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 5);
+  assert.match(await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).textContent(), /0:45/);
   await phone.locator("#entries-body tr").filter({ hasText: "Kundenbesuch" }).locator("button").click();
   await phone.locator("#delete-entry").click();
   await phone.locator("#confirm-submit").click();
   await phone.locator("#confirm-dialog").waitFor({ state: "hidden" });
-  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 3);
+  await phone.waitForFunction(() => document.querySelectorAll("#entries-body tr").length === 4);
   await phone.locator('[data-view="people"]').click();
   await phone.locator("#people-grid article").filter({ hasText: "Pat Partner" }).locator('[data-person-action="archive"]').click();
   await phone.locator("#confirm-submit").click();
@@ -166,7 +193,7 @@ try {
   await page.locator("#login-form").waitFor({ state: "visible" });
   await page.screenshot({ path: path.join(screenshots, "desktop-login.png"), fullPage: true });
   assert.deepEqual(errors, [], "No browser or CSP errors");
-  console.log("Browser checks passed: setup, login, customers, projects, both entry modes, editing, exact totals, XSS escaping, cross-device timer, mobile entry/search/delete, responsive layout, logout.");
+  console.log("Browser checks passed: setup/login, customers/projects/people, manual shared capture, shared cross-device timer, per-person totals and independent editing/deletion, mobile checkboxes and keyboard, XSS/CSP, responsive layout, logout.");
   console.log(`Screenshots: ${screenshots}`);
 } finally {
   await browser?.close();

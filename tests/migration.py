@@ -43,9 +43,10 @@ try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api.php?action=bootstrap", timeout=15) as response:
             assert response.status == 200
     connection = sqlite3.connect(database)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
     assert connection.execute("SELECT description,duration_seconds,person_id FROM entries").fetchone() == ("Bestandsbuchung", 5400, None)
     assert connection.execute("SELECT token,started_at,person_id FROM timer").fetchone() == ("legacy-timer-token", 1000, None)
+    assert connection.execute("SELECT person_id FROM timer_people").fetchone() == (None,)
     connection.close()
     backups = list((storage / "_Old").glob("*.sqlite"))
     assert len(backups) == 1
@@ -54,6 +55,25 @@ try:
     assert backup.execute("SELECT duration_seconds FROM entries").fetchone()[0] == 5400
     assert "person_id" not in [row[1] for row in backup.execute("PRAGMA table_info(entries)")]
     backup.close()
+    # Recreate a v2 installation with a running timer assigned to a colleague.
+    connection = sqlite3.connect(database)
+    connection.executescript("""
+    DROP TABLE timer_people;
+    DROP TABLE entry_batches;
+    INSERT INTO people(id,name,kind,created_at) VALUES(1,'Bestandsperson','colleague',1000);
+    UPDATE entries SET person_id=1;
+    UPDATE timer SET person_id=1;
+    PRAGMA user_version=2;
+    """)
+    connection.close()
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api.php?action=bootstrap", timeout=15) as response:
+        assert response.status == 200
+    connection = sqlite3.connect(database)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert connection.execute("SELECT person_id,duration_seconds FROM entries").fetchone() == (1, 5400)
+    assert connection.execute("SELECT person_id FROM timer_people").fetchone() == (1,)
+    connection.close()
+    assert len(list((storage / "_Old").glob("*.sqlite"))) == 2
 finally:
     server.terminate()
     server.wait(timeout=10)
@@ -70,4 +90,4 @@ assert (installation / "setup.key").read_text() == key
 assert subprocess.run([str(PHP), str(ROOT / "scripts/setup.php"), "--url=https://zeit.example.org", f"--storage={ROOT / 'web'}"], capture_output=True).returncode == 1
 assert not (ROOT / "web/setup.key").exists()
 assert subprocess.run([str(PHP), str(ROOT / "scripts/setup.php"), "--url=http://zeit.example.org"], capture_output=True).returncode == 1
-print("Migration/setup checks passed: v1 data and running timer preserved as own times, consistent private backup, upgrade runs once, setup helper does not print/overwrite keys or store them in webroot.")
+print("Migration/setup checks passed: v1/v2 bookings and running timers retain their person assignment, private backups, upgrade runs once, setup keys remain private and are never overwritten.")
