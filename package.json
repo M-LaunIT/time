@@ -1,0 +1,21 @@
+{
+  "name": "laun-it-zeit",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Self-hosted personal time tracking with PHP and SQLite",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/M-LaunIT/time.git"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "python tests/integration.py",
+    "test:migration": "python tests/migration.py",
+    "test:browser": "node tests/browser.mjs",
+    "check": "node --check web/assets/app.js"
+  },
+  "devDependencies": {
+    "playwright": "1.64.1"
+  }
+}

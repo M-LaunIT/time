@@ -1,0 +1,33 @@
+.local/
+_Old/
+node_modules/
+test-results/
+playwright-report/
+*.log
+__pycache__/
+*.py[cod]
+
+# Private configuration, databases, exports and installation keys
+.env
+.env.*
+!.env.example
+web/app/config.local.php
+priv/
+storage/
+backups/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.db-*
+*.key
+*.pem
+*.pfx
+*.p12
+*.csv
+
+# Local editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
